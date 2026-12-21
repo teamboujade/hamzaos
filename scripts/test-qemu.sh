@@ -31,9 +31,10 @@ fi
 
 tmp="$(mktemp -d)"
 QPID=""
-# shellcheck disable=SC2329
 cleanup() {
-    [ -n "$QPID" ] && kill "$QPID" 2>/dev/null || true
+    if [ -n "$QPID" ]; then
+        kill "$QPID" 2>/dev/null || true
+    fi
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -93,7 +94,10 @@ test_kernel() {
     local k i
     k="$(list_iso /live | grep -E '/live/vmlinuz' | head -n 1)"
     i="$(list_iso /live | grep -E '/live/initrd' | head -n 1)"
-    [ -n "$k" ] && [ -n "$i" ] || { echo "FAIL noyau/initrd introuvables dans l'ISO" >&2; return 1; }
+    if [ -z "$k" ] || [ -z "$i" ]; then
+        echo "FAIL noyau/initrd introuvables dans l'ISO" >&2
+        return 1
+    fi
     xorriso -osirrox on -indev "$ISO" -extract "$k" "$tmp/vmlinuz" -extract "$i" "$tmp/initrd" >/dev/null 2>&1
 
     echo "I: [kernel] démarrage de $k (délai ${TIMEOUT}s)"
@@ -194,4 +198,6 @@ case "$MODE" in
     all)    test_kernel || rc=1; test_screen uefi || rc=1; test_screen bios || rc=1 ;;
     *)      echo "Mode inconnu : $MODE" >&2; exit 2 ;;
 esac
+cleanup
+trap - EXIT
 exit "$rc"
