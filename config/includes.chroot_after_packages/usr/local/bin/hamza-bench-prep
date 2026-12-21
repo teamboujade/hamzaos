@@ -1,0 +1,112 @@
+#!/bin/bash
+# hamza-bench-prep : prépare (et restaure) la machine pour un benchmark équitable Windows vs Linux.
+#   hamza-bench-prep on       gouverneur CPU « performance », compositeur Xfce coupé, veille écran coupée
+#   hamza-bench-prep off      restaure les réglages d'origine
+#   hamza-bench-prep status   affiche l'état courant
+#   hamza-bench-prep info     fiche Markdown (résolution, GPU, pilote...) à coller dans vos résultats
+# Rappel vsync : lancez vos tests avec  __GL_SYNC_TO_VBLANK=0 prime-run <commande>  (NVIDIA)
+#                                   ou  vblank_mode=0 <commande>                    (iGPU Mesa)
+set -u
+
+STATE_DIR=/run/hamza
+PREV_GOV="$STATE_DIR/bench-prev-governor"
+PREV_COMP="$STATE_DIR/bench-prev-compositing"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+governor() { cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo "inconnu"; }
+
+# Écrit une valeur dans un attribut cpufreq de tous les CPU (nécessite root, donc sudo).
+sysfs_write() {
+    sudo bash -c 'v="$1"; s="$2"; for f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/"$s"; do [ -w "$f" ] && echo "$v" > "$f"; done; exit 0' _ "$1" "$2"
+}
+
+ac_state() {
+    local p
+    for p in /sys/class/power_supply/AC* /sys/class/power_supply/ADP*; do
+        [ -r "$p/online" ] && { [ "$(cat "$p/online")" = "1" ] && echo "secteur" || echo "BATTERIE"; return; }
+    done
+    echo "inconnu"
+}
+
+compositing() {
+    have xfconf-query && xfconf-query -c xfwm4 -p /general/use_compositing 2>/dev/null || echo "inconnu"
+}
+
+on() {
+    sudo mkdir -p "$STATE_DIR" && sudo chmod 1777 "$STATE_DIR"
+    governor > "$PREV_GOV"
+    compositing > "$PREV_COMP"
+
+    if [ "$(ac_state)" = "BATTERIE" ]; then
+        echo "ATTENTION : portable sur batterie. Branchez le chargeur (comme sous Windows) avant de mesurer."
+    fi
+
+    sysfs_write performance scaling_governor
+    sysfs_write performance energy_performance_preference
+    echo "Gouverneur CPU : $(cat "$PREV_GOV") -> $(governor)"
+
+    if have xfconf-query && [ -n "${DISPLAY:-}" ]; then
+        xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null \
+            && echo "Compositeur Xfce : désactivé (plein écran non redirigé, moins d'overhead PRIME)"
+    fi
+    if have xset && [ -n "${DISPLAY:-}" ]; then
+        xset s off -dpms s noblank 2>/dev/null && echo "Veille écran : désactivée"
+    fi
+    echo
+    echo "Prêt. Vérifiez : résolution identique à Windows, chargeur branché, machine refroidie ~ même température de départ."
+    info
+}
+
+off() {
+    if [ -r "$PREV_GOV" ]; then
+        sysfs_write "$(cat "$PREV_GOV")" scaling_governor
+        echo "Gouverneur CPU restauré : $(governor)"
+    fi
+    if [ -r "$PREV_COMP" ] && have xfconf-query && [ -n "${DISPLAY:-}" ]; then
+        xfconf-query -c xfwm4 -p /general/use_compositing -s "$(cat "$PREV_COMP")" 2>/dev/null && echo "Compositeur Xfce restauré"
+    fi
+    have xset && [ -n "${DISPLAY:-}" ] && xset s on +dpms 2>/dev/null
+    return 0
+}
+
+info() {
+    local res cpu gpu_def gpu_nv drv
+    res="$(xrandr --current 2>/dev/null | awk '/\*/ {print $1 " @ " $2; exit}')"
+    cpu="$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo)"
+    gpu_def="$(DRI_PRIME=0 timeout 20 glxinfo -B 2>/dev/null | awk -F': ' '/OpenGL renderer string/ {print $2}')"
+    gpu_nv="$(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia timeout 20 glxinfo -B 2>/dev/null | awk -F': ' '/OpenGL renderer string/ {print $2}')"
+    drv="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n 1)"
+    cat <<EOF
+
+### Fiche de test (à joindre aux résultats)
+
+| Élément | Valeur |
+|---|---|
+| Date | $(date '+%F %H:%M') |
+| Système | $(grep -m1 '^PRETTY_NAME=' /etc/os-release | cut -d= -f2 | tr -d '"') - noyau $(uname -r) |
+| Session | ${XDG_SESSION_TYPE:-inconnue} - compositeur Xfce : $(compositing) |
+| CPU | ${cpu:-inconnu} - gouverneur : $(governor) |
+| RAM | $(awk '/^MemTotal:/ {printf "%.1f Go", $2/1048576}' /proc/meminfo) |
+| Résolution | ${res:-inconnue} |
+| GPU affichage (iGPU) | ${gpu_def:-inconnu} |
+| GPU de rendu (NVIDIA, profil nvidia) | ${gpu_nv:-aucun} - pilote ${drv:-n/a} |
+| Alimentation | $(ac_state) |
+| Démarrage | $([ -d /sys/firmware/efi ] && echo UEFI || echo BIOS) - $(grep -qw toram /proc/cmdline && echo "toram (tout en RAM)" || echo "support USB") |
+EOF
+}
+
+status() {
+    echo "Gouverneur CPU : $(governor)"
+    echo "Compositeur Xfce : $(compositing)"
+    echo "Alimentation : $(ac_state)"
+}
+
+case "${1:-status}" in
+    on)     on ;;
+    off)    off ;;
+    status) status ;;
+    info)   info ;;
+    -h|--help|help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)      echo "Usage : hamza-bench-prep on|off|status|info" >&2; exit 2 ;;
+esac

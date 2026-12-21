@@ -1,0 +1,10 @@
+[Configuration]
+FontUseSystem=TRUE
+MiscAlwaysShowTabs=FALSE
+MiscBell=FALSE
+MiscDefaultGeometry=110x32
+ScrollingLines=10000
+ColorForeground=#d7dce5
+ColorBackground=#10151f
+ColorCursor=#4fd1c5
+ColorPalette=#1b2230;#ff6b6b;#6bd68c;#f2c94c;#5aa9ff;#c792ea;#4fd1c5;#d7dce5;#4a5568;#ff8787;#8be3a6;#ffe083;#8cc4ff;#ddb0ff;#7fe6dd;#ffffff

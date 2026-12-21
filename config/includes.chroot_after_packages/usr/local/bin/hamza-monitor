@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""hamza-monitor : journal CSV des températures, fréquences et charges pendant un benchmark.
+
+Exemples :
+    hamza-monitor                       # mesure toutes les 2 s jusqu'à Ctrl+C
+    hamza-monitor -i 1 -d 900           # 1 mesure/s pendant 15 minutes
+    hamza-monitor -o ~/heaven.csv       # fichier de sortie choisi
+    hamza-monitor --summarize heaven.csv
+
+Colonnes : t_s, cpu_util_pct, cpu_freq_mhz, cpu_temp_c, cpu_throttle_events, ram_used_mb,
+gpu_temp_c, gpu_util_pct, gpu_power_w, gpu_clock_mhz, gpu_mem_clock_mhz, gpu_mem_used_mb, ac_online.
+Les colonnes GPU restent vides sans NVIDIA. Limite : nvidia-smi est lancé à chaque mesure,
+utilisez un intervalle >= 1 s pour limiter l'impact sur le benchmark.
+"""
+import argparse
+import csv
+import glob
+import os
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+COLUMNS = [
+    "t_s", "cpu_util_pct", "cpu_freq_mhz", "cpu_temp_c", "cpu_throttle_events", "ram_used_mb",
+    "gpu_temp_c", "gpu_util_pct", "gpu_power_w", "gpu_clock_mhz", "gpu_mem_clock_mhz",
+    "gpu_mem_used_mb", "ac_online",
+]
+CPU_HWMON_NAMES = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz")
+
+_stop = False
+
+
+def _on_signal(_signum, _frame):
+    global _stop
+    _stop = True
+
+
+def read_text(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def find_cpu_temp_file():
+    for name in CPU_HWMON_NAMES:
+        for hwmon in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+            if read_text(os.path.join(hwmon, "name")) == name:
+                inputs = sorted(glob.glob(os.path.join(hwmon, "temp*_input")))
+                if inputs:
+                    return inputs[0]
+    zones = sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp"))
+    return zones[0] if zones else None
+
+
+def cpu_temp(temp_file):
+    if not temp_file:
+        return ""
+    raw = read_text(temp_file)
+    return round(int(raw) / 1000.0, 1) if raw and raw.lstrip("-").isdigit() else ""
+
+
+def cpu_freq_mhz():
+    values = []
+    for path in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"):
+        raw = read_text(path)
+        if raw and raw.isdigit():
+            values.append(int(raw) / 1000.0)
+    return round(sum(values) / len(values)) if values else ""
+
+
+def throttle_events():
+    total = 0
+    found = False
+    for path in glob.glob("/sys/devices/system/cpu/cpu[0-9]*/thermal_throttle/core_throttle_count"):
+        raw = read_text(path)
+        if raw and raw.isdigit():
+            total += int(raw)
+            found = True
+    return total if found else ""
+
+
+def cpu_times():
+    with open("/proc/stat", "r", encoding="utf-8") as handle:
+        parts = handle.readline().split()[1:]
+    values = [int(v) for v in parts]
+    idle = values[3] + (values[4] if len(values) > 4 else 0)
+    return sum(values), idle
+
+
+def ram_used_mb():
+    info = {}
+    with open("/proc/meminfo", "r", encoding="utf-8") as handle:
+        for line in handle:
+            key, _, rest = line.partition(":")
+            info[key] = int(rest.split()[0])
+    return round((info["MemTotal"] - info.get("MemAvailable", info["MemFree"])) / 1024)
+
+
+def ac_online():
+    for path in glob.glob("/sys/class/power_supply/*/online"):
+        parent = os.path.basename(os.path.dirname(path))
+        if parent.startswith(("AC", "ADP")):
+            return read_text(path) or ""
+    return ""
+
+
+def nvidia_sample():
+    if not shutil.which("nvidia-smi"):
+        return [""] * 6
+    fields = "temperature.gpu,utilization.gpu,power.draw,clocks.gr,clocks.mem,memory.used"
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return [""] * 6
+    if result.returncode != 0 or not result.stdout.strip():
+        return [""] * 6
+    cells = [c.strip() for c in result.stdout.splitlines()[0].split(",")]
+    cells = [c if c.replace(".", "", 1).isdigit() else "" for c in cells]
+    return (cells + [""] * 6)[:6]
+
+
+def to_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def summarize(path):
+    with open(path, "r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        print("Fichier vide : aucune mesure.")
+        return 1
+    duration = to_float(rows[-1]["t_s"]) or 0.0
+    print(f"Mesures : {len(rows)} sur {duration:.0f} s")
+    print(f"{'Grandeur':<26}{'min':>9}{'moy':>9}{'max':>9}")
+    labels = [
+        ("cpu_util_pct", "CPU charge (%)"), ("cpu_freq_mhz", "CPU fréquence (MHz)"),
+        ("cpu_temp_c", "CPU température (°C)"), ("ram_used_mb", "RAM utilisée (Mo)"),
+        ("gpu_temp_c", "GPU température (°C)"), ("gpu_util_pct", "GPU charge (%)"),
+        ("gpu_power_w", "GPU puissance (W)"), ("gpu_clock_mhz", "GPU horloge (MHz)"),
+    ]
+    for key, label in labels:
+        series = [v for v in (to_float(r.get(key)) for r in rows) if v is not None]
+        if series:
+            print(f"{label:<26}{min(series):>9.1f}{statistics.mean(series):>9.1f}{max(series):>9.1f}")
+    thr = [v for v in (to_float(r.get("cpu_throttle_events")) for r in rows) if v is not None]
+    if thr:
+        delta = int(thr[-1] - thr[0])
+        print(f"Événements de bridage thermique CPU pendant le test : {delta}"
+              + ("  <- le CPU a été bridé, résultats à interpréter avec prudence" if delta > 0 else ""))
+    ac = {r.get("ac_online") for r in rows}
+    if "0" in ac:
+        print("ATTENTION : le portable a fonctionné sur batterie pendant la mesure.")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Journal CSV températures / fréquences / charge.")
+    parser.add_argument("-i", "--interval", type=float, default=2.0, help="secondes entre deux mesures (défaut 2)")
+    parser.add_argument("-d", "--duration", type=float, default=0.0, help="durée en secondes (0 = jusqu'à Ctrl+C)")
+    parser.add_argument("-o", "--output", default="", help="fichier CSV de sortie")
+    parser.add_argument("-q", "--quiet", action="store_true", help="n'affiche pas les mesures à l'écran")
+    parser.add_argument("--summarize", metavar="CSV", help="résume un CSV existant et quitte")
+    args = parser.parse_args()
+
+    if args.summarize:
+        return summarize(args.summarize)
+    if args.interval <= 0:
+        parser.error("l'intervalle doit être strictement positif")
+
+    output = args.output or os.path.expanduser(time.strftime("~/hamza-monitor-%Y%m%d-%H%M%S.csv"))
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    temp_file = find_cpu_temp_file()
+    prev_total, prev_idle = cpu_times()
+    start = time.monotonic()
+    print(f"Enregistrement dans {output} (Ctrl+C pour arrêter)", file=sys.stderr)
+
+    with open(output, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(COLUMNS)
+        while not _stop:
+            time.sleep(args.interval)
+            now = time.monotonic() - start
+            total, idle = cpu_times()
+            d_total, d_idle = total - prev_total, idle - prev_idle
+            prev_total, prev_idle = total, idle
+            util = round(100.0 * (d_total - d_idle) / d_total, 1) if d_total > 0 else 0.0
+            row = [round(now, 1), util, cpu_freq_mhz(), cpu_temp(temp_file), throttle_events(),
+                   ram_used_mb(), *nvidia_sample(), ac_online()]
+            writer.writerow(row)
+            handle.flush()
+            if not args.quiet:
+                print(f"t={row[0]:>7}s  CPU {row[1]:>5}%  {row[2]} MHz  {row[3]} °C  | GPU {row[6]} °C {row[7]}% {row[8]} W")
+            if args.duration and now >= args.duration:
+                break
+
+    print("", file=sys.stderr)
+    return summarize(output)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

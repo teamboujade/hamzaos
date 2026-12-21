@@ -1,0 +1,5 @@
+Command=/usr/local/bin/hamza-panel-status
+UseLabel=0
+Text=HamzaOS
+UpdatePeriod=3000
+Font=(default)

@@ -1,0 +1,104 @@
+#!/bin/bash
+# hamza-report : génère le rapport structuré pour la boucle de correction (voir docs/BOUCLE_DE_CORRECTION.md).
+#   hamza-report --step "Boot clé USB réel" --symptom "Écran noir après le menu" [--out FICHIER] [--usb]
+# Le rapport est affiché, enregistré dans ~/ (ou FICHIER) et copié dans le presse-papiers si possible.
+set -u
+
+STEP="Boot clé USB réel"
+SYMPTOM="Non précisé (relancez avec --symptom \"écran noir, freeze, Wi-Fi absent, GPU non détecté...\")"
+OUT=""
+USB=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --step)    shift; STEP="${1:-$STEP}" ;;
+        --symptom) shift; SYMPTOM="${1:-$SYMPTOM}" ;;
+        --out)     shift; OUT="${1:-}" ;;
+        --usb)     USB=1 ;;
+        -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Option inconnue : $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+have() { command -v "$1" >/dev/null 2>&1; }
+priv() {
+    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null || "$@" 2>/dev/null; fi
+}
+
+[ -n "$OUT" ] || OUT="$HOME/hamza-report-$(date +%Y%m%d-%H%M%S).md"
+
+section() {
+    printf '\n#### %s\n\n```text\n' "$1"
+}
+endsection() { printf '```\n'; }
+
+report() {
+    printf '## Rapport HamzaOS\n\n'
+    printf '**Étape concernée :** %s\n\n' "$STEP"
+    printf '**Symptôme exact :** %s\n\n' "$SYMPTOM"
+    printf '**Version :** %s | noyau %s | virtualisation : %s | démarrage : %s\n\n' \
+        "$(grep -m1 '^HAMZAOS_VERSION=' /etc/os-release 2>/dev/null | cut -d= -f2)" "$(uname -r)" \
+        "$(systemd-detect-virt 2>/dev/null || echo none)" "$([ -d /sys/firmware/efi ] && echo UEFI || echo BIOS)"
+    printf '**Logs système utiles :**\n'
+
+    section 'journalctl -b -p 3 (80 dernières lignes)'
+    priv journalctl -b -p 3 --no-pager -q 2>&1 | tail -n 80
+    endsection
+
+    section 'lspci -nnk | grep -A3 -E "VGA|3D|Network"'
+    lspci -nnk 2>&1 | grep -A3 -E "VGA|3D|Network"
+    endsection
+
+    section 'dmesg | tail -n 50'
+    priv dmesg 2>&1 | tail -n 50
+    endsection
+
+    printf '\n**Compléments automatiques :**\n'
+
+    section 'cmdline, modules GPU / Wi-Fi'
+    cat /proc/cmdline
+    lsmod | grep -E '^(nvidia|nouveau|i915|xe|amdgpu|iwlwifi|iwlmvm|rtw|rtl|ath|brcm|mt76|cfg80211)' || echo "(aucun module correspondant)"
+    endsection
+
+    section 'nmcli device ; rfkill list'
+    nmcli device 2>&1
+    rfkill list 2>&1
+    endsection
+
+    section 'GPU : nvidia-smi -L ; dkms status ; glxinfo (renderer)'
+    if have nvidia-smi; then nvidia-smi -L 2>&1; fi
+    dkms status 2>&1
+    if [ -n "${DISPLAY:-}" ] && have glxinfo; then
+        DRI_PRIME=0 timeout 20 glxinfo -B 2>&1 | grep -E "OpenGL (vendor|renderer)"
+        __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia timeout 20 glxinfo -B 2>&1 | grep -E "OpenGL (vendor|renderer)"
+    fi
+    endsection
+
+    section 'systemctl --failed'
+    systemctl --failed --no-pager 2>&1
+    endsection
+
+    section 'hamza-selftest --ci'
+    hamza-selftest --ci 2>&1
+    endsection
+
+    printf '\n**Action attendue :** proposer le correctif précis du fichier concerné du dépôt GitHub, sans régénérer tout le projet.\n'
+}
+
+report | tee "$OUT"
+echo
+echo "Rapport enregistré dans : $OUT"
+
+if [ -n "${DISPLAY:-}" ] && have xclip; then
+    xclip -selection clipboard < "$OUT" && echo "Copié dans le presse-papiers."
+fi
+
+if [ "$USB" -eq 1 ]; then
+    copied=0
+    for d in /media/"$USER"/* /run/media/"$USER"/*; do
+        if [ -d "$d" ] && [ -w "$d" ]; then
+            cp "$OUT" "$d"/ && echo "Copié sur : $d" && copied=1
+        fi
+    done
+    [ "$copied" -eq 1 ] || echo "Aucun volume USB inscriptible monté : branchez une clé de données puis relancez avec --usb."
+fi

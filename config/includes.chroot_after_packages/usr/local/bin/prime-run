@@ -1,0 +1,11 @@
+#!/bin/sh
+# prime-run : exécute une commande sur le GPU NVIDIA (PRIME render offload, X11).
+# Exemple : prime-run glxinfo -B | grep "OpenGL renderer"
+if [ "$#" -eq 0 ]; then
+    echo "Usage : prime-run <commande> [arguments...]" >&2
+    exit 2
+fi
+export __NV_PRIME_RENDER_OFFLOAD=1
+export __GLX_VENDOR_LIBRARY_NAME=nvidia
+export __VK_LAYER_NV_optimus=NVIDIA_only
+exec "$@"

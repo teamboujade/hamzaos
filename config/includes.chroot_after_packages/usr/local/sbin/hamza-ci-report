@@ -1,0 +1,35 @@
+#!/bin/bash
+# hamza-ci-report : lancé par hamza-ci.service (paramètre noyau hamza.ci=1 uniquement).
+# Attend la session graphique, exécute l'auto-test et écrit le verdict sur le port série,
+# lu par scripts/test-qemu.sh. Puis éteint la machine virtuelle.
+set -u
+USER_NAME=hamza
+
+echo "HAMZA-CI-START"
+
+# Attente de la session Xfce (autologin LightDM), 240 s maximum.
+for _ in $(seq 1 120); do
+    if pgrep -u "$USER_NAME" -x xfce4-session >/dev/null 2>&1; then
+        echo "HAMZA-CI-SESSION-UP"
+        break
+    fi
+    sleep 2
+done
+sleep 10
+
+if id "$USER_NAME" >/dev/null 2>&1; then
+    runuser -u "$USER_NAME" -- env DISPLAY=:0 XAUTHORITY="/home/$USER_NAME/.Xauthority" \
+        XDG_RUNTIME_DIR="/run/user/$(id -u "$USER_NAME")" hamza-selftest --ci 2>&1
+    rc=$?
+else
+    echo "FAIL utilisateur $USER_NAME introuvable"
+    rc=1
+fi
+
+if [ "$rc" -eq 0 ]; then
+    echo "HAMZA-CI-RESULT: PASS"
+else
+    echo "HAMZA-CI-RESULT: FAIL"
+fi
+sync
+systemctl poweroff

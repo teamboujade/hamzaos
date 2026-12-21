@@ -1,0 +1,6 @@
+# HamzaOS - zram-tools : swap compressé en RAM (limite l'usage du support USB lent).
+# 100 % : la taille déclarée est virtuelle, la RAM n'est consommée qu'au fur et à mesure (zstd ~ 3:1).
+# Choisi pour le Celeron N4100, vendu le plus souvent avec 4 Gio de RAM.
+ALGO=zstd
+PERCENT=100
+PRIORITY=100

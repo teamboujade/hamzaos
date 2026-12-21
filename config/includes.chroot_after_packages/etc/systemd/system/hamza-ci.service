@@ -1,0 +1,15 @@
+[Unit]
+Description=HamzaOS - rapport d'auto-test automatique (uniquement avec hamza.ci=1 sur la ligne noyau)
+ConditionKernelCommandLine=hamza.ci=1
+After=multi-user.target NetworkManager.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hamza-ci-report
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyS0
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target

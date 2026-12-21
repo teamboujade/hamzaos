@@ -1,0 +1,71 @@
+# HamzaOS - paquets FACULTATIFS.
+# scripts/resolve-optional-packages.sh ne retient que ceux qui existent réellement dans Debian trixie
+# (main + contrib + non-free + non-free-firmware). Un paquet absent est ignoré avec un avertissement,
+# il ne fait jamais échouer le build. Un nom par ligne.
+
+# Thèmes, icônes, polices (hamza-desktop.hook retombe sur Adwaita/Default si absents)
+arc-theme
+papirus-icon-theme
+fonts-noto-mono
+fonts-noto-color-emoji
+xfce4-sensors-plugin
+xfce4-netload-plugin
+xfce4-xkb-plugin
+xfce4-clipman
+blueman
+
+# Agent d'authentification graphique (le premier nom existant suffit ; un second est inoffensif)
+policykit-1-gnome
+xfce-polkit
+lxpolkit
+gnome-keyring
+
+# Celeron N4100 (Gemini Lake) : firmwares GPU (GuC/HuC), Bluetooth, audio SOF et profils audio ALSA.
+# Les Chromebooks utilisent presque tous SOF + un codec I2S : sans firmware-sof-signed et alsa-ucm-conf,
+# le son est muet. Les noms firmware-intel-* existent depuis Debian 13 ; sinon firmware-misc-nonfree les contient.
+firmware-intel-graphics
+firmware-intel-misc
+firmware-intel-sound
+firmware-sof-signed
+alsa-ucm-conf
+firmware-libertas
+firmware-ti-connectivity
+thermald
+
+# Accélération vidéo matérielle (Intel)
+intel-media-va-driver
+mesa-va-drivers
+libva-utils
+vainfo
+
+# Outils de diagnostic
+fastfetch
+glmark2-x11
+firmware-mediatek
+inxi
+nvtop
+mokutil
+linux-cpupower
+intel-gpu-tools
+sysbench
+fio
+s-tui
+iperf3
+xclip
+ethtool
+
+# Virtualisation (invité) : VirtualBox, QEMU/SPICE, VMware
+virtualbox-guest-x11
+virtualbox-guest-utils
+spice-vdagent
+qemu-guest-agent
+open-vm-tools
+xserver-xorg-video-vmware
+
+# Jeux / Minecraft
+openjdk-25-jre
+mangohud
+gamemode
+libfuse2t64
+flatpak
+hunspell-fr

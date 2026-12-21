@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=HamzaOS - Préparer un benchmark
+Comment=Gouverneur performance, compositeur coupé
+Exec=hamza-run-hold hamza-bench-prep on
+Icon=applications-games
+Terminal=true
+Categories=System;

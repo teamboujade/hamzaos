@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=HamzaOS - Installer Minecraft (Prism)
+Comment=Télécharge Prism Launcher (réseau requis)
+Exec=hamza-run-hold hamza-install-minecraft
+Icon=applications-games
+Terminal=true
+Categories=System;

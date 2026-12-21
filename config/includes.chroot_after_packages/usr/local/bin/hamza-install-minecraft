@@ -1,0 +1,96 @@
+#!/bin/bash
+# hamza-install-minecraft : installe Prism Launcher (AppImage officiel) pour jouer à Minecraft Java.
+#   hamza-install-minecraft            télécharge Prism Launcher et crée deux lanceurs (iGPU / NVIDIA)
+#   hamza-install-minecraft mangohud   installe MangoHud (journal FPS) via apt si le paquet existe
+# Minecraft n'est PAS fourni : il faut un compte Microsoft/Minecraft Java Edition (licence).
+# Tout est stocké en RAM (session live) : ~700 Mo pour Prism seul, plus le jeu. Gardez 2 Go de marge.
+set -u
+
+APPS="${HAMZA_APPS:-$HOME/Applications}"
+APPIMAGE="$APPS/PrismLauncher.AppImage"
+API="https://api.github.com/repos/PrismLauncher/PrismLauncher/releases/latest"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+die() { echo "Erreur : $*" >&2; exit 1; }
+
+check_resources() {
+    local free_mb avail_mb
+    free_mb="$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
+    avail_mb="$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo)"
+    echo "Espace libre sur $HOME : ${free_mb} Mo - RAM disponible : ${avail_mb} Mo"
+    [ "${free_mb:-0}" -ge 1500 ] || die "moins de 1,5 Go libres : branchez une clé de stockage et définissez HAMZA_APPS=/chemin"
+}
+
+check_network() {
+    curl -fsS -m 15 -o /dev/null https://api.github.com/rate_limit || die "pas d'accès à github.com : connectez le Wi-Fi (icône réseau du panneau)"
+}
+
+write_launchers() {
+    mkdir -p "$HOME/.local/share/applications" "$HOME/Desktop"
+    local base="env APPIMAGE_EXTRACT_AND_RUN=1"
+    local nv="$base __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia __GL_SYNC_TO_VBLANK=0"
+    local igpu="$base vblank_mode=0 DRI_PRIME=0"
+
+    cat > "$HOME/.local/share/applications/prism-igpu.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Minecraft (Prism) - iGPU
+Comment=Prism Launcher sur le GPU intégré
+Exec=${igpu} "${APPIMAGE}"
+Icon=applications-games
+Terminal=false
+Categories=Game;
+EOF
+    cat > "$HOME/.local/share/applications/prism-nvidia.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Minecraft (Prism) - NVIDIA
+Comment=Prism Launcher avec le jeu rendu par le GPU NVIDIA (PRIME offload)
+Exec=${nv} "${APPIMAGE}"
+Icon=applications-games
+Terminal=false
+Categories=Game;
+EOF
+    cp "$HOME/.local/share/applications/prism-igpu.desktop" "$HOME/.local/share/applications/prism-nvidia.desktop" "$HOME/Desktop/"
+    chmod +x "$HOME"/Desktop/prism-*.desktop
+}
+
+install_prism() {
+    have curl || die "curl absent"
+    have jq || die "jq absent"
+    check_resources
+    check_network
+    mkdir -p "$APPS"
+
+    local url
+    url="$(curl -fsSL "$API" | jq -r '[.assets[] | select(.name | test("x86_64.*\\.AppImage$")) | select(.name | test("zsync|legacy|aarch64"; "i") | not)] | .[0].browser_download_url // empty')"
+    [ -n "$url" ] || die "AppImage Prism Launcher introuvable dans la dernière release (vérifiez https://prismlauncher.org/download/linux/)"
+
+    echo "Téléchargement : $url"
+    curl -fL --progress-bar -o "$APPIMAGE.part" "$url" || die "téléchargement échoué"
+    mv "$APPIMAGE.part" "$APPIMAGE"
+    chmod +x "$APPIMAGE"
+
+    write_launchers
+    echo
+    echo "Installé : $APPIMAGE"
+    echo "Lanceurs créés sur le bureau : « Minecraft (Prism) - iGPU » et « Minecraft (Prism) - NVIDIA »."
+    echo "Dans Prism : ajoutez votre compte Microsoft, créez une instance Minecraft Java ;"
+    echo "pour les versions récentes, Paramètres > Java > « Télécharger Java » installe le runtime requis."
+    echo "Pour mesurer les FPS : MangoHud (hamza-install-minecraft mangohud) puis variables MANGOHUD=1, voir docs/BENCHMARK.md."
+}
+
+install_mangohud() {
+    if have mangohud; then echo "MangoHud est déjà installé."; return 0; fi
+    check_network
+    sudo apt-get update -o Acquire::Languages=none || die "apt-get update a échoué (réseau ?)"
+    sudo apt-get install -y mangohud || die "paquet mangohud indisponible dans Debian trixie : voir https://github.com/flightlessmango/MangoHud/releases (archive .tar.gz + ./mangohud-setup.sh install)"
+    echo "MangoHud installé. Utilisation : MANGOHUD=1 MANGOHUD_CONFIG=output_folder=\$HOME/fps,log_duration=240,autostart_log=15 <commande>"
+}
+
+case "${1:-prism}" in
+    prism)    install_prism ;;
+    mangohud) install_mangohud ;;
+    -h|--help|help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)        echo "Usage : hamza-install-minecraft [prism|mangohud]" >&2; exit 2 ;;
+esac

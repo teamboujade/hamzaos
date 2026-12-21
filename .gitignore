@@ -1,0 +1,25 @@
+# Artefacts live-build
+/binary/
+/chroot/
+/cache/
+/.build/
+/config/binary
+/config/bootstrap
+/config/chroot
+/config/common
+/config/source
+/config/package-lists/90-optional.list.chroot
+/config/includes.chroot_after_packages/usr/share/hamzaos/VERSION
+/live-image-*
+/*.iso
+/*.contents
+/*.files
+/*.packages
+/*.hybrid.iso.zsync
+/build.log
+
+# Sorties de CI / tests
+/out/
+/tmp/
+*.ppm
+*.log

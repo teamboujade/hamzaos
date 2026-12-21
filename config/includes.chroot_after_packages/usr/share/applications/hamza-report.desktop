@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=HamzaOS - Rapport de diagnostic
+Comment=Rapport structuré pour la boucle de correction
+Exec=hamza-run-hold hamza-report
+Icon=text-x-generic
+Terminal=true
+Categories=System;

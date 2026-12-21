@@ -1,0 +1,90 @@
+#!/bin/sh
+# HamzaOS - compile le module NVIDIA (DKMS) pour chaque noyau installé et vérifie le résultat.
+# Un échec ici fait échouer le build : mieux vaut le savoir que livrer une image qui retombe
+# silencieusement sur un écran noir.
+set -eu
+echo "I: [hamza] DKMS NVIDIA"
+
+if ! dpkg -s nvidia-kernel-dkms >/dev/null 2>&1; then
+    echo "E: [hamza] nvidia-kernel-dkms n'est pas installé (voir config/package-lists/40-firmware-gpu.list.chroot)" >&2
+    exit 1
+fi
+
+built=0
+for kdir in /lib/modules/*; do
+    [ -d "$kdir" ] || continue
+    kver="$(basename "$kdir")"
+    if [ ! -e "$kdir/build" ]; then
+        echo "W: [hamza] pas d'en-têtes pour le noyau $kver, ignoré"
+        continue
+    fi
+    echo "I: [hamza] dkms autoinstall -k $kver"
+    if ! dkms autoinstall -k "$kver"; then
+        echo "E: [hamza] échec DKMS pour $kver ; extrait des journaux :" >&2
+        find /var/lib/dkms -name make.log -exec tail -n 60 {} \; >&2 || true
+        exit 1
+    fi
+    depmod -a "$kver"
+    # Debian nomme le fichier nvidia-current.ko* (module interne « nvidia ») : on cherche le fichier.
+    if find "$kdir" -name 'nvidia*.ko*' | grep -q .; then
+        echo "I: [hamza] module NVIDIA compilé pour $kver : $(find "$kdir" -name 'nvidia*.ko*' | head -n 1)"
+        built=$((built + 1))
+    else
+        echo "E: [hamza] aucun module nvidia*.ko* pour $kver après DKMS" >&2
+        exit 1
+    fi
+done
+
+if [ "$built" -lt 1 ]; then
+    echo "E: [hamza] aucun noyau avec module NVIDIA" >&2
+    exit 1
+fi
+
+# Chemin du module GLX serveur NVIDIA (dépend de la disposition des paquets Debian).
+glx_lib="$(find /usr/lib -name 'libglxserver_nvidia.so*' 2>/dev/null | head -n 1)"
+if [ -z "$glx_lib" ]; then
+    echo "E: [hamza] libglxserver_nvidia introuvable : PRIME offload impossible" >&2
+    exit 1
+fi
+glx_dir="$(dirname "$glx_lib")"
+
+# Configuration X : iGPU (modesetting) = affichage ; NVIDIA = GPU de rendu déporté (PRIME offload).
+mkdir -p /etc/X11/xorg.conf.d
+cat > /etc/X11/xorg.conf.d/20-hamza-prime-offload.conf <<EOF
+# HamzaOS : généré pendant le build (hook 0200-hamza-nvidia).
+# iGPU = GPU primaire et seul GPU relié à l'écran interne (portables Optimus / muxless).
+# NVIDIA = GPU secondaire, utilisé à la demande avec « prime-run <commande> ».
+Section "OutputClass"
+    Identifier "hamza-igpu-i915"
+    MatchDriver "i915"
+    Driver "modesetting"
+EndSection
+
+Section "OutputClass"
+    Identifier "hamza-igpu-xe"
+    MatchDriver "xe"
+    Driver "modesetting"
+EndSection
+
+Section "OutputClass"
+    Identifier "hamza-igpu-amdgpu"
+    MatchDriver "amdgpu"
+    Driver "modesetting"
+EndSection
+
+Section "OutputClass"
+    Identifier "hamza-nvidia-offload"
+    MatchDriver "nvidia-drm"
+    Driver "nvidia"
+    Option "AllowEmptyInitialConfiguration" "true"
+    Option "PrimaryGPU" "no"
+    ModulePath "${glx_dir}"
+EndSection
+EOF
+
+# Le fichier de blacklist nouveau et les options nvidia doivent être dans l'initramfs.
+if [ ! -e /etc/modprobe.d/nvidia-blacklists-nouveau.conf ] && [ ! -e /etc/modprobe.d/nvidia.conf ]; then
+    printf 'blacklist nouveau\noptions nouveau modeset=0\n' > /etc/modprobe.d/hamza-blacklist-nouveau.conf
+fi
+
+echo "I: [hamza] NVIDIA prêt (GLX : ${glx_dir})"

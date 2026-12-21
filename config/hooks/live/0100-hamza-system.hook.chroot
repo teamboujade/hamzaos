@@ -1,0 +1,54 @@
+#!/bin/sh
+# HamzaOS - configuration système dans le chroot (exécuté par live-build).
+set -eu
+echo "I: [hamza] configuration système"
+
+VERSION="$(cat /usr/share/hamzaos/VERSION)"
+
+# --- Locales -----------------------------------------------------------------
+cat > /etc/locale.gen <<'EOF'
+en_US.UTF-8 UTF-8
+fr_FR.UTF-8 UTF-8
+EOF
+locale-gen
+update-locale LANG=fr_FR.UTF-8 LC_MESSAGES=fr_FR.UTF-8
+
+# --- Identité de l'OS ---------------------------------------------------------
+if [ -L /etc/os-release ]; then
+    cp --remove-destination "$(readlink -f /etc/os-release)" /etc/os-release
+fi
+sed -i -E "s|^PRETTY_NAME=.*|PRETTY_NAME=\"HamzaOS ${VERSION} (Debian GNU/Linux 13 trixie)\"|" /etc/os-release
+echo "HAMZAOS_VERSION=${VERSION}" >> /etc/os-release
+
+cat > /etc/issue <<EOF
+HamzaOS ${VERSION} - \n - \l
+Session live : utilisateur "hamza", mot de passe "live".
+
+EOF
+cat > /etc/motd <<'EOF'
+
+  HamzaOS - commandes utiles :
+    hamza-selftest        auto-test Wi-Fi / GPU / énergie / disques
+    hamza-report          rapport structuré pour la boucle de correction
+    hamza-gpu status      état iGPU + NVIDIA ; prime-run <cmd> = lancer sur NVIDIA
+    hamza-bench-prep on   préparer un benchmark équitable
+    hamza-monitor         journal CSV températures / fréquences / charge
+
+EOF
+
+# --- Services ------------------------------------------------------------------
+# Pas d'attente réseau au boot, pas de mises à jour automatiques en session live.
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service 2>/dev/null || true
+systemctl set-default graphical.target
+systemctl enable NetworkManager.service 2>/dev/null || true
+systemctl enable lightdm.service 2>/dev/null || true
+systemctl enable zramswap.service 2>/dev/null || true
+systemctl enable earlyoom.service 2>/dev/null || true
+systemctl enable hamza-ci.service 2>/dev/null || true
+
+# Navigateur et terminal par défaut.
+update-alternatives --set x-www-browser /usr/bin/firefox-esr 2>/dev/null || true
+update-alternatives --set gnome-www-browser /usr/bin/firefox-esr 2>/dev/null || true
+
+echo "I: [hamza] configuration système terminée"

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""hamza-fps-stats : statistiques FPS (min / moy / max, 1 % low) à partir d'un journal de frametimes.
+
+Formats reconnus (détection automatique) :
+  - MangoHud (Linux)            : fichier *.csv avec colonnes fps,frametime,... (frametime en ms)
+  - PresentMon / OCAT (Windows) : colonne MsBetweenPresents (ms)
+  - CapFrameX / autres CSV      : colonne FrameTime ou MsBetweenPresents (ms)
+
+Exemples :
+    hamza-fps-stats minecraft_linux.csv
+    hamza-fps-stats windows.csv linux.csv --skip 15 --duration 180 --label Windows --label Linux
+    python hamza-fps-stats windows.csv                 (fonctionne aussi sous Windows avec Python 3)
+
+Définitions (identiques pour toutes les plateformes, donc comparables) :
+  moy    = nombre d'images / durée réelle ;  min / max = pire / meilleure seconde de la fenêtre ;
+  1 % low = FPS moyen des 1 % d'images les plus lentes ;  0,1 % low idem pour 0,1 %.
+"""
+import argparse
+import csv
+import statistics
+import sys
+
+FRAMETIME_COLUMNS = ("frametime", "frame_time", "frametimems", "msbetweenpresents", "msbetweendisplaychange")
+
+
+def load_frametimes(path):
+    """Retourne la liste des frametimes (ms) d'un fichier MangoHud / PresentMon / CapFrameX."""
+    with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+        lines = handle.read().splitlines()
+
+    header_index = None
+    for index, line in enumerate(lines):
+        lowered = [cell.strip().lower() for cell in line.split(",")]
+        if any(cell in FRAMETIME_COLUMNS for cell in lowered):
+            header_index = index
+            break
+    if header_index is None:
+        raise ValueError(f"{path} : aucune colonne frametime / MsBetweenPresents trouvée")
+
+    header = [cell.strip().lower() for cell in lines[header_index].split(",")]
+    column = next(i for i, cell in enumerate(header) if cell in FRAMETIME_COLUMNS)
+
+    values = []
+    for row in csv.reader(lines[header_index + 1:]):
+        if len(row) <= column:
+            continue
+        try:
+            value = float(row[column])
+        except ValueError:
+            continue
+        if value > 0:
+            values.append(value)
+    if not values:
+        raise ValueError(f"{path} : aucune mesure exploitable")
+    return values
+
+
+def window(frametimes, skip_s, duration_s):
+    """Retire les skip_s premières secondes et limite à duration_s secondes."""
+    out, elapsed = [], 0.0
+    for value in frametimes:
+        elapsed += value / 1000.0
+        if elapsed <= skip_s:
+            continue
+        if duration_s and elapsed > skip_s + duration_s:
+            break
+        out.append(value)
+    return out
+
+
+def percentile_low(frametimes, fraction):
+    """FPS moyen des `fraction` images les plus lentes."""
+    count = max(1, int(round(len(frametimes) * fraction)))
+    worst = sorted(frametimes, reverse=True)[:count]
+    return 1000.0 / statistics.mean(worst)
+
+
+def per_second_fps(frametimes):
+    buckets, elapsed, frames = [], 0.0, 0
+    for value in frametimes:
+        elapsed += value / 1000.0
+        frames += 1
+        if elapsed >= 1.0:
+            buckets.append(frames / elapsed)
+            elapsed, frames = 0.0, 0
+    return buckets
+
+
+def compute(frametimes):
+    total_s = sum(frametimes) / 1000.0
+    seconds = per_second_fps(frametimes) or [len(frametimes) / total_s]
+    return {
+        "images": len(frametimes),
+        "durée (s)": total_s,
+        "FPS moy": len(frametimes) / total_s,
+        "FPS min (pire seconde)": min(seconds),
+        "FPS max (meilleure seconde)": max(seconds),
+        "FPS 1 % low": percentile_low(frametimes, 0.01),
+        "FPS 0,1 % low": percentile_low(frametimes, 0.001),
+        "frametime max (ms)": max(frametimes),
+    }
+
+
+def render(labels, results):
+    keys = list(results[0].keys())
+    width = max(len(k) for k in keys) + 2
+    head = "| " + "Mesure".ljust(width) + " | " + " | ".join(label.rjust(12) for label in labels) + " |"
+    sep = "|" + "-" * (width + 2) + "|" + "|".join("-" * 14 for _ in labels) + "|"
+    lines = [head, sep]
+    for key in keys:
+        cells = []
+        for res in results:
+            value = res[key]
+            cells.append((f"{value:.0f}" if key == "images" else f"{value:.1f}").rjust(12))
+        lines.append("| " + key.ljust(width) + " | " + " | ".join(cells) + " |")
+    if len(results) == 2 and results[0]["FPS moy"] > 0:
+        ratio = 100.0 * results[1]["FPS moy"] / results[0]["FPS moy"]
+        lines.append("")
+        lines.append(f"Moyenne de « {labels[1]} » = {ratio:.1f} % de « {labels[0]} »")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Statistiques FPS depuis un journal de frametimes.")
+    parser.add_argument("files", nargs="+", help="un ou plusieurs CSV (MangoHud, PresentMon, CapFrameX)")
+    parser.add_argument("--skip", type=float, default=10.0, help="secondes de chauffe ignorées (défaut 10)")
+    parser.add_argument("--duration", type=float, default=0.0, help="durée analysée après la chauffe (0 = tout)")
+    parser.add_argument("--label", action="append", default=[], help="nom de colonne (répéter pour chaque fichier)")
+    args = parser.parse_args()
+
+    results, labels = [], []
+    for index, path in enumerate(args.files):
+        try:
+            frametimes = window(load_frametimes(path), args.skip, args.duration)
+            if not frametimes:
+                raise ValueError(f"{path} : fenêtre vide après --skip {args.skip} (journal trop court ?)")
+            results.append(compute(frametimes))
+        except (OSError, ValueError) as error:
+            print(f"Erreur : {error}", file=sys.stderr)
+            return 1
+        labels.append(args.label[index] if index < len(args.label) else path.split("/")[-1].split("\\")[-1][:12])
+
+    print(render(labels, results))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

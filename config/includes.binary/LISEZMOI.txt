@@ -1,0 +1,34 @@
+HamzaOS - Linux Live sur mesure (Debian 13, Xfce, Intel UHD 600)
+================================================================
+
+Cette clé USB démarre HamzaOS SANS toucher au système interne (Windows ou
+ChromeOS) : les disques internes sont automatiquement placés en lecture seule.
+
+Session : utilisateur "hamza", mot de passe "live" (connexion automatique).
+
+DÉMARRER
+  1. PC Windows : branchez la clé, redémarrez, ouvrez le menu de démarrage (F12, F9,
+     Échap ou Option selon la marque) et choisissez la clé (entrée "UEFI : ...").
+     Chromebook : mode développeur, "sudo crossystem dev_boot_usb=1 dev_boot_legacy=1",
+     puis Ctrl+L au démarrage (voir docs/CHECKLIST_ANTI_BUGS.md, section 0-bis).
+  2. Menu HamzaOS : "Live system" = normal ; "failsafe" = affichage de secours
+     (nomodeset) si l'écran reste noir.
+  3. Si Secure Boot bloque le démarrage : désactivez-le dans le BIOS/UEFI
+     (sauvegardez d'abord votre clé de récupération BitLocker).
+
+OPTIONS À AJOUTER AU DÉMARRAGE
+  Menu GRUB (UEFI) : touche "e", ajoutez à la fin de la ligne "linux", puis F10.
+  Menu syslinux (BIOS) : touche Tab, ajoutez à la fin, puis Entrée.
+
+    toram                      copie le système en RAM (exige 8 Go de RAM ; impossible avec 4 Go)
+    persistence                utilise une partition ext4 nommée "persistence" (fichier persistence.conf : "/ union")
+    hamza.windows=rw           AUTORISE l'écriture sur les disques internes (déconseillé)
+    i915.enable_psr=0          à essayer seul si l'écran clignote ou gèle (GPU Intel)
+    nomodeset                  affichage générique (dernier recours)
+
+UNE FOIS DÉMARRÉ
+    hamza-selftest             auto-test complet
+    hamza-gpu status           état du GPU Intel
+    hamza-report               rapport à envoyer en cas de problème
+
+Documentation complète : dossier docs/ du dépôt GitHub.

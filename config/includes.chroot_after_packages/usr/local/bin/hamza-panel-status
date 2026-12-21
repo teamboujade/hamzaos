@@ -1,0 +1,53 @@
+#!/bin/bash
+# hamza-panel-status : sortie pour le plugin genmon du panneau Xfce (CPU %, °C, RAM, batterie).
+# Le GPU NVIDIA n'est interrogé que si ~/.config/hamza/panel-gpu existe (nvidia-smi perturbe les benchmarks).
+state="${XDG_RUNTIME_DIR:-/tmp}/hamza-panel-cpu.state"
+
+read -r _ u n s i w q sq _ < /proc/stat
+busy=$((u + n + s + q + sq))
+total=$((busy + i + w))
+prev_busy=$busy
+prev_total=$total
+[ -r "$state" ] && read -r prev_busy prev_total < "$state"
+echo "$busy $total" > "$state"
+d_total=$((total - prev_total))
+cpu=0
+[ "$d_total" -gt 0 ] && cpu=$(( (busy - prev_busy) * 100 / d_total ))
+
+temp="?"
+for h in /sys/class/hwmon/hwmon*; do
+    name="$(cat "$h/name" 2>/dev/null)"
+    case "$name" in
+        coretemp|k10temp|zenpower|cpu_thermal)
+            for f in "$h"/temp*_input; do
+                [ -r "$f" ] && { temp=$(( $(cat "$f") / 1000 )); break; }
+            done
+            break ;;
+    esac
+done
+
+mem_total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+mem_avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+mem_used=$(awk -v t="$mem_total_kb" -v a="$mem_avail_kb" 'BEGIN {printf "%.1f", (t-a)/1048576}')
+mem_tot=$(awk -v t="$mem_total_kb" 'BEGIN {printf "%.1f", t/1048576}')
+
+text="CPU ${cpu}% ${temp}°C · RAM ${mem_used}/${mem_tot} Go"
+tool="CPU : ${cpu}% - ${temp}°C\nRAM : ${mem_used} / ${mem_tot} Go"
+
+bat=""
+for b in /sys/class/power_supply/BAT*; do
+    [ -r "$b/capacity" ] && bat="$(cat "$b/capacity")% ($(cat "$b/status" 2>/dev/null))" && break
+done
+[ -n "$bat" ] && tool="${tool}\nBatterie : ${bat}"
+
+if [ -e "$HOME/.config/hamza/panel-gpu" ] && command -v nvidia-smi >/dev/null 2>&1; then
+    g="$(nvidia-smi --query-gpu=temperature.gpu,utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -n 1)"
+    if [ -n "$g" ]; then
+        gt="${g%%,*}"
+        gu="${g##*, }"
+        text="${text} · GPU ${gt}°C ${gu}%"
+        tool="${tool}\nGPU NVIDIA : ${gt}°C - ${gu}%"
+    fi
+fi
+
+printf '<txt> %s </txt>\n<tool>%b</tool>\n' "$text" "$tool"

@@ -1,0 +1,42 @@
+name: Boucle de correction HamzaOS
+description: Rapport structuré (démarrage, Wi-Fi, GPU, plantage) à coller dans Claude pour obtenir un correctif ciblé
+title: "[correction] "
+labels: ["correction"]
+body:
+  - type: dropdown
+    id: step
+    attributes:
+      label: Étape concernée
+      options:
+        - Build GitHub Actions
+        - Boot VirtualBox
+        - Boot QEMU
+        - Boot clé USB réel
+        - Benchmark
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Symptôme exact
+      description: Écran noir, freeze, Wi-Fi absent, GPU non détecté, plantage de benchmark...
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Machine (sortie de Collect-HardwareInfo.ps1 ou lspci -nn)
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs système utiles (sortie de hamza-report)
+      description: journalctl -b -p 3 ; lspci -nnk | grep -A3 -E "VGA|3D|Network" ; dmesg | tail -n 50
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Action attendue
+      value: "Correctif précis du fichier concerné du dépôt, sans régénérer tout le projet."

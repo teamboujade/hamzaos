@@ -1,0 +1,66 @@
+#!/bin/bash
+# hamza-gpu : diagnostic GPU (Intel UHD 600 ; NVIDIA et prime-run seulement avec le profil nvidia).
+#   hamza-gpu status            état des GPU, pilotes, rendu OpenGL par défaut et en offload
+#   hamza-gpu run igpu <cmd>    lance une commande sur l'iGPU (Mesa)
+#   hamza-gpu run nvidia <cmd>  lance une commande sur NVIDIA (équivaut à prime-run)
+set -u
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+renderer() {
+    # $1 = préfixe d'environnement ("" ou "nvidia")
+    if ! have glxinfo || [ -z "${DISPLAY:-}" ]; then
+        echo "(glxinfo ou DISPLAY indisponible)"
+        return
+    fi
+    if [ "$1" = "nvidia" ]; then
+        __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia timeout 20 glxinfo -B 2>/dev/null \
+            | grep -E "OpenGL (vendor|renderer|version)" || echo "(échec du rendu NVIDIA)"
+    else
+        DRI_PRIME=0 timeout 20 glxinfo -B 2>/dev/null \
+            | grep -E "OpenGL (vendor|renderer|version)" || echo "(échec du rendu par défaut)"
+    fi
+}
+
+status() {
+    echo "== GPU détectés (lspci) =="
+    lspci -nnk | grep -A3 -E "VGA|3D|Display"
+    echo
+    echo "== Modules noyau GPU chargés =="
+    lsmod | grep -E '^(nvidia|nvidia_drm|nvidia_modeset|nvidia_uvm|nouveau|i915|xe|amdgpu|radeon|vmwgfx|vboxvideo|virtio_gpu|bochs)\b' || echo "(aucun)"
+    echo
+    echo "== Session =="
+    echo "XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-inconnu}  DISPLAY=${DISPLAY:-aucun}"
+    if have nvidia-smi; then
+        echo
+        echo "== nvidia-smi =="
+        nvidia-smi --query-gpu=name,driver_version,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv 2>&1 | head -n 5
+    fi
+    echo
+    echo "== Rendu OpenGL par défaut (doit être l'iGPU) =="
+    renderer ""
+    if lsmod | grep -q '^nvidia\b'; then
+        echo
+        echo "== Rendu OpenGL avec prime-run (doit être NVIDIA) =="
+        renderer nvidia
+    fi
+}
+
+run() {
+    local target="${1:-}"
+    shift || true
+    [ "$#" -ge 1 ] || { echo "Usage : hamza-gpu run <igpu|nvidia> <commande...>" >&2; exit 2; }
+    case "$target" in
+        igpu)   DRI_PRIME=0 exec "$@" ;;
+        nvidia) exec prime-run "$@" ;;
+        *)      echo "Cible inconnue : $target (igpu ou nvidia)" >&2; exit 2 ;;
+    esac
+}
+
+case "${1:-status}" in
+    status) status ;;
+    run)    shift; run "$@" ;;
+    -h|--help|help)
+        sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)      echo "Commande inconnue : $1 (status | run)" >&2; exit 2 ;;
+esac

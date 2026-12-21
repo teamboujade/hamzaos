@@ -1,0 +1,262 @@
+#!/bin/bash
+# hamza-selftest : checklist anti-bugs automatisée (boot, Wi-Fi, GPU hybride, énergie, disques).
+#   hamza-selftest            affichage coloré, code retour 1 s'il y a au moins un ÉCHEC
+#   hamza-selftest --ci       mode non interactif pour les tests QEMU (matériel absent = avertissement)
+#   hamza-selftest --log F    écrit aussi le résultat dans le fichier F
+# Niveaux : [ OK ] conforme · [WARN] à vérifier · [FAIL] bloquant · [INFO] information
+set -u
+
+CI=0
+LOGFILE=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --ci)  CI=1 ;;
+        --log) shift; LOGFILE="${1:-}" ;;
+        -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Option inconnue : $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ -t 1 ] && [ "$CI" -eq 0 ]; then
+    C_OK=$'\e[32m'; C_WARN=$'\e[33m'; C_FAIL=$'\e[31m'; C_INFO=$'\e[36m'; C_OFF=$'\e[0m'
+else
+    C_OK=""; C_WARN=""; C_FAIL=""; C_INFO=""; C_OFF=""
+fi
+
+N_OK=0; N_WARN=0; N_FAIL=0
+
+emit() {
+    if [ -n "$LOGFILE" ]; then printf '%s\n' "$1" >> "$LOGFILE"; fi
+    printf '%s\n' "$1"
+}
+ok()   { N_OK=$((N_OK + 1));     emit "${C_OK}[ OK ]${C_OFF} $*"; }
+warn() { N_WARN=$((N_WARN + 1)); emit "${C_WARN}[WARN]${C_OFF} $*"; }
+fail() { N_FAIL=$((N_FAIL + 1)); emit "${C_FAIL}[FAIL]${C_OFF} $*"; }
+info() { emit "${C_INFO}[INFO]${C_OFF} $*"; }
+title() { emit ""; emit "== $* =="; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+priv() {
+    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null || "$@" 2>/dev/null; fi
+}
+
+# En CI ou en machine virtuelle, l'absence de matériel réel n'est pas bloquante.
+VIRT="$(systemd-detect-virt 2>/dev/null || true)"
+[ -n "$VIRT" ] || VIRT="none"
+hw_missing() {
+    if [ "$CI" -eq 1 ] || [ "$VIRT" != "none" ]; then warn "$* (machine virtuelle : $VIRT)"; else fail "$*"; fi
+}
+
+[ -n "$LOGFILE" ] && : > "$LOGFILE"
+emit "HamzaOS auto-test - $(date '+%F %T') - noyau $(uname -r) - virtualisation : $VIRT"
+
+# ------------------------------------------------------------------ 1. Démarrage
+title "1. Démarrage"
+if [ -d /sys/firmware/efi ]; then
+    info "Mode de démarrage : UEFI"
+else
+    info "Mode de démarrage : BIOS / Legacy"
+fi
+
+SB="inconnu"
+if have mokutil; then
+    case "$(mokutil --sb-state 2>/dev/null)" in
+        *"SecureBoot enabled"*)  SB="actif" ;;
+        *"SecureBoot disabled"*) SB="désactivé" ;;
+    esac
+fi
+if [ "$SB" = "inconnu" ] && [ -d /sys/firmware/efi/efivars ]; then
+    sbvar="$(find /sys/firmware/efi/efivars -maxdepth 1 -name 'SecureBoot-*' 2>/dev/null | head -n 1)"
+    if [ -n "$sbvar" ]; then
+        if [ "$(od -An -t u1 -j4 -N1 "$sbvar" 2>/dev/null | tr -d ' ')" = "1" ]; then SB="actif"; else SB="désactivé"; fi
+    fi
+fi
+info "Secure Boot : $SB"
+info "Ligne de commande noyau : $(cat /proc/cmdline)"
+
+if [ -d /run/live/medium ]; then
+    info "Support live monté : $(findmnt -n -o SOURCE /run/live/medium 2>/dev/null)"
+elif grep -qw toram /proc/cmdline; then
+    info "Mode toram : le système tourne entièrement en RAM"
+fi
+
+mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+mem_gb=$(( mem_kb / 1048576 ))
+if [ "$mem_gb" -ge 4 ]; then ok "RAM : $(awk -v k="$mem_kb" 'BEGIN{printf "%.1f", k/1048576}') Go"; else warn "RAM faible : $(awk -v k="$mem_kb" 'BEGIN{printf "%.1f", k/1048576}') Go (4 Go minimum conseillés)"; fi
+if swapon --show=NAME --noheadings 2>/dev/null | grep -q zram; then ok "zram actif (swap compressé en RAM)"; else warn "zram inactif"; fi
+
+# ------------------------------------------------------------------ 2. Protection de Windows
+title "2. Protection des disques internes (Windows)"
+protected=0; unprotected=0
+if have lsblk; then
+    while IFS= read -r line; do
+        NAME=""; TYPE=""; RO=""; TRAN=""; RM=""
+        eval "$line"
+        name="$NAME"; type="$TYPE"; ro="$RO"; tran="$TRAN"; rm="$RM"
+        [ "$type" = "disk" ] || continue
+        [ "$tran" = "usb" ] && continue
+        [ "$rm" = "1" ] && continue
+        case "$name" in loop*|zram*|sr*|ram*|dm-*) continue ;; esac
+        if [ "$ro" = "1" ]; then
+            protected=$((protected + 1)); ok "/dev/$name interne : lecture seule (protégé)"
+        else
+            if grep -qw 'hamza.windows=rw' /proc/cmdline || [ -e /run/hamza/windows-rw ]; then
+                unprotected=$((unprotected + 1)); warn "/dev/$name interne : ÉCRITURE autorisée (hamza.windows=rw)"
+            elif [ -e /run/live/medium ] && [ "$(lsblk -no PKNAME "$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null)" 2>/dev/null | head -n 1)" = "$name" ]; then
+                info "/dev/$name est le support live"
+            else
+                unprotected=$((unprotected + 1)); warn "/dev/$name interne non protégé (règle udev non appliquée ?)"
+            fi
+        fi
+    done < <(lsblk -dnP -o NAME,TYPE,RO,TRAN,RM 2>/dev/null)
+fi
+[ "$((protected + unprotected))" -eq 0 ] && info "Aucun disque interne détecté (normal en machine virtuelle vide)"
+
+# ------------------------------------------------------------------ 3. Réseau / Wi-Fi
+title "3. Réseau et Wi-Fi"
+if systemctl is-active --quiet NetworkManager 2>/dev/null; then ok "NetworkManager actif"; else fail "NetworkManager inactif"; fi
+
+wifi_dev="$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2=="wifi" {print $1; exit}')"
+if [ -n "$wifi_dev" ]; then
+    ok "Interface Wi-Fi détectée : $wifi_dev"
+    state="$(nmcli -t -f DEVICE,STATE device 2>/dev/null | awk -F: -v d="$wifi_dev" '$1==d {print $2}')"
+    info "État de $wifi_dev : ${state:-inconnu}"
+    n_ap="$(nmcli -t -f SSID device wifi list ifname "$wifi_dev" 2>/dev/null | grep -c .)"
+    if [ "${n_ap:-0}" -gt 0 ]; then ok "$n_ap réseau(x) Wi-Fi visible(s)"; else warn "Aucun réseau Wi-Fi visible (scan vide : antenne, rfkill ou firmware ?)"; fi
+else
+    hw_missing "Aucune interface Wi-Fi : firmware manquant ou carte non prise en charge"
+    info "Carte réseau détectée : $(lspci -nn 2>/dev/null | grep -iE 'network|ethernet' | head -n 3 | tr '\n' ';')"
+fi
+
+if have rfkill && rfkill list 2>/dev/null | grep -qi "Hard blocked: yes"; then
+    fail "Wi-Fi/Bluetooth bloqué matériellement (interrupteur ou touche Fn)"
+elif have rfkill && rfkill list 2>/dev/null | grep -qi "Soft blocked: yes"; then
+    warn "Un périphérique radio est bloqué logiciellement (rfkill unblock all)"
+else
+    ok "rfkill : aucun blocage radio"
+fi
+
+fw_err="$(priv dmesg 2>/dev/null | grep -iE 'firmware.*(failed|not found)|Direct firmware load for .* failed|failed to load .*\.(bin|ucode|fw|zst)' | head -n 3)"
+if [ -n "$fw_err" ]; then
+    warn "Firmware non chargé (voir ci-dessous) :"
+    printf '       %s\n' "$fw_err"
+else
+    ok "Aucune erreur de chargement de firmware dans dmesg"
+fi
+
+# ------------------------------------------------------------------ 4. GPU hybride
+title "4. Graphiques (Intel i915 ; NVIDIA seulement si présent)"
+gpu_lines="$(lspci -nn 2>/dev/null | grep -E 'VGA compatible|3D controller|Display controller')"
+if [ -z "$gpu_lines" ]; then
+    hw_missing "Aucun GPU détecté par lspci"
+else
+    n_nv=0
+    while IFS= read -r line; do
+        slot="${line%% *}"
+        drv="$(lspci -nnk -s "$slot" 2>/dev/null | awk -F': ' '/Kernel driver in use/ {print $2}')"
+        info "GPU $slot : ${line#* } | pilote : ${drv:-aucun}"
+        case "$line" in *"10de:"*) n_nv=$((n_nv + 1)); nv_driver="${drv:-}" ;; esac
+    done <<< "$gpu_lines"
+
+    if [ "$n_nv" -gt 0 ]; then
+        if [ "${nv_driver:-}" = "nvidia" ]; then
+            ok "NVIDIA : pilote propriétaire chargé"
+        else
+            msg="NVIDIA détecté mais pilote en cours : ${nv_driver:-aucun}."
+            [ "$SB" = "actif" ] && msg="$msg Secure Boot actif : le module DKMS non signé est refusé (désactivez Secure Boot)."
+            warn "$msg"
+        fi
+        if have nvidia-smi && nv="$(nvidia-smi --query-gpu=name,driver_version,temperature.gpu --format=csv,noheader 2>&1)" && [ -n "$nv" ] && ! printf '%s' "$nv" | grep -qi "failed\|couldn't\|error"; then
+            ok "nvidia-smi : $nv"
+        else
+            warn "nvidia-smi ne répond pas ($(printf '%s' "${nv:-pas de sortie}" | head -n 1))"
+        fi
+    else
+        info "Pas de GPU NVIDIA : mode iGPU seul (normal : Celeron N4100 = Intel UHD 600 uniquement)"
+    fi
+fi
+
+if [ -n "${DISPLAY:-}" ] && have glxinfo; then
+    def="$(DRI_PRIME=0 timeout 20 glxinfo -B 2>/dev/null | awk -F': ' '/OpenGL renderer string/ {print $2}')"
+    if [ -n "$def" ]; then
+        ok "OpenGL par défaut (affichage) : $def"
+        case "$def" in *llvmpipe*|*softpipe*) warn "Rendu logiciel (llvmpipe) : pas d'accélération 3D" ;; esac
+    else
+        warn "glxinfo n'a pas pu lire le rendu OpenGL par défaut"
+    fi
+    if lsmod | grep -q '^nvidia\b'; then
+        off="$(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia timeout 20 glxinfo -B 2>/dev/null | awk -F': ' '/OpenGL renderer string/ {print $2}')"
+        case "$off" in
+            *NVIDIA*|*GeForce*|*Quadro*) ok "PRIME offload : $off" ;;
+            *) warn "PRIME offload : rendu inattendu (${off:-vide}) ; attendu NVIDIA (voir hamza-gpu status)" ;;
+        esac
+    fi
+    mode="$(xrandr --current 2>/dev/null | awk '/\*/ {print $1 " @ " $2; exit}')"
+    [ -n "$mode" ] && info "Résolution courante : $mode"
+else
+    info "Pas de session graphique accessible (DISPLAY vide) : tests OpenGL ignorés"
+fi
+
+# ------------------------------------------------------------------ 5. Énergie et services
+title "5. Énergie et services"
+failed="$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}')"
+if [ -z "$failed" ]; then
+    ok "Aucune unité systemd en échec"
+else
+    warn "Unités en échec : $(printf '%s' "$failed" | tr '\n' ' ')"
+fi
+
+if have upower && [ -n "$(upower -e 2>/dev/null)" ]; then ok "UPower répond"; else warn "UPower sans périphérique (normal sur PC fixe ou VM)"; fi
+if pgrep -x xfce4-power-manager >/dev/null 2>&1; then ok "xfce4-power-manager actif"; else
+    if [ "$CI" -eq 1 ]; then warn "xfce4-power-manager non lancé (session absente ?)"; else fail "xfce4-power-manager non lancé"; fi
+fi
+pm_err="$(priv journalctl -b --no-pager -q 2>/dev/null | grep -iE 'xfce4-power-manager.*(error|critical|failed)|power-manager.*(unable|cannot)' | head -n 3)"
+if [ -n "$pm_err" ]; then warn "Erreurs Power Manager :"; printf '       %s\n' "$pm_err"; else ok "Aucune erreur Power Manager dans le journal"; fi
+
+ac="inconnu"
+for p in /sys/class/power_supply/AC* /sys/class/power_supply/ADP*; do
+    [ -r "$p/online" ] && { [ "$(cat "$p/online")" = "1" ] && ac="secteur" || ac="batterie"; break; }
+done
+info "Alimentation : $ac"
+[ "$ac" = "batterie" ] && warn "Sur batterie : branchez le chargeur avant tout benchmark"
+
+n_err="$(priv journalctl -b -p 3 --no-pager -q 2>/dev/null | wc -l)"
+if [ "${n_err:-0}" -eq 0 ]; then ok "journalctl -b -p 3 : aucune erreur"; else warn "journalctl -b -p 3 : $n_err ligne(s) d'erreur (lancez hamza-report)"; fi
+
+if have sensors; then
+    t="$(sensors 2>/dev/null | awk '/Package id 0|Tctl|Tdie|temp1/ {print $0; exit}' | sed 's/  */ /g')"
+    [ -n "$t" ] && info "Température CPU : $t"
+fi
+
+# ------------------------------------------------------------------ 6. Audio et horloge
+title "6. Audio et horloge"
+if have pactl && pactl info >/dev/null 2>&1; then
+    sink="$(pactl get-default-sink 2>/dev/null)"
+    if [ -n "$sink" ] && [ "$sink" != "auto_null" ]; then ok "Audio : sortie par défaut $sink"; else warn "Audio : aucune sortie réelle (normal en VM)"; fi
+else
+    warn "Serveur audio (PipeWire/Pulse) injoignable"
+fi
+if timedatectl 2>/dev/null | grep -qi "RTC in local TZ: yes"; then
+    ok "Horloge matérielle en heure locale (compatible Windows)"
+else
+    info "Horloge matérielle en UTC (Windows l'affichera décalée s'il n'est pas configuré en UTC)"
+fi
+
+# ------------------------------------------------------------------ 7. Outils HamzaOS
+title "7. Outils HamzaOS"
+for t in prime-run hamza-gpu hamza-report hamza-monitor hamza-fps-stats hamza-bench-prep hamza-install-minecraft hamza-windows-disk hamza-panel-status; do
+    if have "$t"; then ok "$t présent"; else fail "$t manquant"; fi
+done
+jvms="$(find /usr/lib/jvm -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2>/dev/null)"
+if [ -n "$jvms" ]; then ok "Java installé : $jvms"; else warn "Aucune JVM installée"; fi
+
+# ------------------------------------------------------------------ Bilan
+title "Bilan"
+emit "OK=$N_OK  WARN=$N_WARN  FAIL=$N_FAIL"
+if [ "$N_FAIL" -gt 0 ]; then
+    emit "Résultat : ÉCHEC - corrigez les [FAIL] puis relancez, ou lancez « hamza-report »."
+    exit 1
+fi
+emit "Résultat : aucun point bloquant."
+exit 0

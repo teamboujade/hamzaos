@@ -1,0 +1,19 @@
+# HamzaOS - firmwares et pile graphique pour le profil par défaut "intel" (Celeron N4100, UHD 600).
+# On n'installe pas les méta-paquets firmware-linux / firmware-linux-nonfree (ils tirent les firmwares
+# AMD et NVIDIA, inutiles ici) : la liste est explicite. Les firmwares Intel graphiques, audio SOF et
+# Bluetooth sont dans packages/optional.txt (leur nom varie selon la version de Debian).
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-misc-nonfree
+intel-microcode
+
+# Pile graphique Mesa : Intel (i915 / anv), virtualisation (VirtualBox, QEMU)
+libgl1-mesa-dri
+libglx-mesa0
+libegl-mesa0
+libgles2
+mesa-vulkan-drivers
+mesa-utils
+vulkan-tools

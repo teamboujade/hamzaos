@@ -1,0 +1,76 @@
+#!/bin/sh
+# HamzaOS - fond d'écran, thèmes (avec repli), configuration du bureau.
+set -eu
+echo "I: [hamza] bureau et thème"
+
+BG_DIR=/usr/share/backgrounds/hamza
+SKEL_XML=/etc/skel/.config/xfce4/xfconf/xfce-perchannel-xml
+
+# --- Fond d'écran : SVG -> PNG ---------------------------------------------------
+if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 2560 -h 1440 "$BG_DIR/hamza.svg" -o "$BG_DIR/hamza.png"
+else
+    echo "E: [hamza] rsvg-convert absent (paquet librsvg2-bin)" >&2
+    exit 1
+fi
+[ -s "$BG_DIR/hamza.png" ] || { echo "E: [hamza] fond d'écran PNG vide" >&2; exit 1; }
+
+# --- Thèmes : repli si les paquets facultatifs sont absents ------------------------
+GTK_THEME=Arc-Dark
+WM_THEME=Arc-Dark
+ICON_THEME=Papirus-Dark
+[ -d /usr/share/themes/Arc-Dark ] || { GTK_THEME=Adwaita; WM_THEME=Default; echo "W: [hamza] arc-theme absent, repli Adwaita"; }
+[ -d /usr/share/icons/Papirus-Dark ] || { ICON_THEME=Adwaita; echo "W: [hamza] papirus absent, repli Adwaita"; }
+sed -i "s|value=\"Arc-Dark\"/>|value=\"${GTK_THEME}\"/>|" "$SKEL_XML/xsettings.xml"
+sed -i "s|value=\"Papirus-Dark\"/>|value=\"${ICON_THEME}\"/>|" "$SKEL_XML/xsettings.xml"
+sed -i "s|name=\"theme\" type=\"string\" value=\"Arc-Dark\"|name=\"theme\" type=\"string\" value=\"${WM_THEME}\"|" "$SKEL_XML/xfwm4.xml"
+sed -i "s|^theme-name=.*|theme-name=${GTK_THEME}|; s|^icon-theme-name=.*|icon-theme-name=${ICON_THEME}|" /etc/lightdm/lightdm-gtk-greeter.conf
+
+# --- Fond d'écran xfdesktop : le nom du moniteur varie selon le matériel ------------
+{
+    echo '<?xml version="1.0" encoding="UTF-8"?>'
+    echo '<channel name="xfce4-desktop" version="1.0">'
+    echo '  <property name="backdrop" type="empty">'
+    echo '    <property name="screen0" type="empty">'
+    for mon in monitor0 monitor1 monitoreDP-1 monitoreDP-2 monitoreDP1 monitorLVDS-1 monitorLVDS1 \
+               monitorHDMI-1 monitorHDMI-2 monitorHDMI1 monitorDP-1 monitorDP-2 monitorDP1 \
+               monitorVGA-1 monitorVGA1 monitorVirtual-1 monitorVirtual1 monitorVirtual-0 \
+               monitorDVI-I-1 monitorDVI-D-1 monitorQXL-0; do
+        echo "      <property name=\"${mon}\" type=\"empty\">"
+        echo '        <property name="workspace0" type="empty">'
+        echo '          <property name="color-style" type="int" value="0"/>'
+        echo '          <property name="image-style" type="int" value="5"/>'
+        echo '          <property name="last-image" type="string" value="/usr/share/backgrounds/hamza/hamza.png"/>'
+        echo '        </property>'
+        echo '        <property name="workspace1" type="empty">'
+        echo '          <property name="color-style" type="int" value="0"/>'
+        echo '          <property name="image-style" type="int" value="5"/>'
+        echo '          <property name="last-image" type="string" value="/usr/share/backgrounds/hamza/hamza.png"/>'
+        echo '        </property>'
+        echo '      </property>'
+    done
+    echo '    </property>'
+    echo '  </property>'
+    echo '  <property name="desktop-icons" type="empty">'
+    echo '    <property name="style" type="int" value="2"/>'
+    echo '    <property name="file-icons" type="empty">'
+    echo '      <property name="show-home" type="bool" value="false"/>'
+    echo '      <property name="show-filesystem" type="bool" value="false"/>'
+    echo '      <property name="show-trash" type="bool" value="false"/>'
+    echo '      <property name="show-removable" type="bool" value="true"/>'
+    echo '    </property>'
+    echo '  </property>'
+    echo '</channel>'
+} > "$SKEL_XML/xfce4-desktop.xml"
+
+
+# --- Lanceurs du bureau : exécutables ---------------------------------------------
+chmod 0755 /etc/skel/Desktop/*.desktop 2>/dev/null || true
+chmod 0755 /usr/share/applications/hamza-*.desktop 2>/dev/null || true
+
+# --- Caches --------------------------------------------------------------------------
+gtk-update-icon-cache -f -q /usr/share/icons/hicolor 2>/dev/null || true
+update-desktop-database -q /usr/share/applications 2>/dev/null || true
+glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+
+echo "I: [hamza] bureau prêt (GTK=${GTK_THEME}, icônes=${ICON_THEME})"

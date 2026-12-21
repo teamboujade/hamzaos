@@ -1,0 +1,16 @@
+# HamzaOS - réseau, audio, énergie
+network-manager
+network-manager-gnome
+wpasupplicant
+iw
+rfkill
+wireless-regdb
+bluez
+pipewire-audio
+pulseaudio-utils
+wireplumber
+pavucontrol
+alsa-utils
+# Mémoire : zram (swap compressé en RAM) et protection contre le gel par saturation
+zram-tools
+earlyoom

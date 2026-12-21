@@ -1,0 +1,5 @@
+#!/bin/bash
+# HamzaOS - build live-build (convention : auto/build). Journal dans build.log ; le code de retour de lb est conservé.
+set -euo pipefail
+
+lb build noauto "${@}" 2>&1 | tee build.log

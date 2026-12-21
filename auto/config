@@ -1,0 +1,80 @@
+#!/bin/sh
+# HamzaOS - configuration live-build.
+# Appelé automatiquement par `lb config` (convention live-build : auto/config).
+# Variables d'environnement facultatives :
+#   HAMZA_MIRROR           miroir Debian        (défaut : http://deb.debian.org/debian/)
+#   HAMZA_SECURITY_MIRROR  miroir sécurité      (défaut : http://deb.debian.org/debian-security/)
+#   HAMZA_GPU              profil graphique : intel (défaut, Celeron N4100 / UHD 600) ou nvidia (hybride Optimus)
+set -eu
+
+VERSION="$(cat VERSION)"
+MIRROR="${HAMZA_MIRROR:-http://deb.debian.org/debian/}"
+SECURITY_MIRROR="${HAMZA_SECURITY_MIRROR:-http://deb.debian.org/debian-security/}"
+GPU_PROFILE="${HAMZA_GPU:-intel}"
+case "$GPU_PROFILE" in
+    intel|nvidia) ;;
+    *) echo "HAMZA_GPU doit valoir intel ou nvidia (reçu : $GPU_PROFILE)" >&2; exit 2 ;;
+esac
+
+# Identité de la session live (lue par live-config au démarrage).
+#   utilisateur : hamza / mot de passe : live  (autologin, sudo sans mot de passe)
+#   utc=no : l'horloge matérielle reste en heure locale, comme sous Windows.
+IDENTITY="username=hamza user-fullname=HamzaOS hostname=hamzaos locales=fr_FR.UTF-8 keyboard-layouts=fr timezone=Africa/Casablanca utc=no"
+
+# Entrée de démarrage normale : le GPU Intel (i915) affiche tout ; NVIDIA en PRIME offload si profil nvidia.
+APPEND_LIVE="boot=live components quiet loglevel=3 ${IDENTITY}"
+# Entrée de secours : pilote graphique générique (fbdev/vesa).
+APPEND_FAILSAFE="boot=live components ${IDENTITY} nomodeset nosplash"
+if [ "$GPU_PROFILE" = "nvidia" ]; then
+    APPEND_LIVE="${APPEND_LIVE} nvidia-drm.modeset=1"
+    APPEND_FAILSAFE="${APPEND_FAILSAFE} modprobe.blacklist=nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm,nouveau"
+fi
+
+# En-têtes du noyau : seulement pour compiler le module NVIDIA (DKMS) du profil nvidia.
+LINUX_PACKAGES="linux-image"
+[ "$GPU_PROFILE" = "nvidia" ] && LINUX_PACKAGES="linux-image linux-headers"
+
+# Le fichier VERSION est copié dans l'image pour /etc/os-release et l'auto-test.
+mkdir -p config/includes.chroot_after_packages/usr/share/hamzaos
+cp VERSION config/includes.chroot_after_packages/usr/share/hamzaos/VERSION
+
+# Secure Boot (shim + grub signés) : option présente dans live-build >= 2023.
+SB_OPT=""
+if grep -rqs -e '--uefi-secure-boot' /usr/lib/live/build 2>/dev/null; then
+    SB_OPT="--uefi-secure-boot auto"
+fi
+
+# shellcheck disable=SC2086
+lb config noauto \
+    --distribution trixie \
+    --architectures amd64 \
+    --archive-areas "main contrib non-free non-free-firmware" \
+    --mirror-bootstrap "${MIRROR}" \
+    --mirror-chroot "${MIRROR}" \
+    --mirror-chroot-security "${SECURITY_MIRROR}" \
+    --mirror-binary "${MIRROR}" \
+    --mirror-binary-security "${SECURITY_MIRROR}" \
+    --security true \
+    --updates true \
+    --backports false \
+    --apt-recommends false \
+    --apt-source-archives false \
+    --apt-indices false \
+    --binary-image iso-hybrid \
+    --bootloaders "syslinux,grub-efi" \
+    --debian-installer none \
+    --memtest none \
+    --win32-loader false \
+    --linux-flavours amd64 \
+    --linux-packages "${LINUX_PACKAGES}" \
+    --chroot-squashfs-compression-type xz \
+    --checksums sha256 \
+    --zsync false \
+    --image-name "hamzaos-${VERSION}" \
+    --iso-application "HamzaOS ${VERSION}" \
+    --iso-publisher "HamzaOS Project" \
+    --iso-volume "HAMZAOS" \
+    --bootappend-live "${APPEND_LIVE}" \
+    --bootappend-live-failsafe "${APPEND_FAILSAFE}" \
+    ${SB_OPT} \
+    "${@}"

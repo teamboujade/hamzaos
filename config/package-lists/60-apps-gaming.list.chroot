@@ -1,0 +1,10 @@
+# HamzaOS - Java / jeux légers (Minecraft via Prism Launcher, voir hamza-install-minecraft)
+openjdk-21-jre
+libopenal1
+libxcb-cursor0
+libxinerama1
+libxrandr2
+libxi6
+libxcursor1
+libxrender1
+libfreetype6

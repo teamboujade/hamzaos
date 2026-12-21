@@ -1,0 +1,195 @@
+name: Build HamzaOS ISO
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'tools/windows/**'
+      - 'bench/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'tools/windows/**'
+      - 'bench/**'
+  workflow_dispatch:
+    inputs:
+      run_smoke_test:
+        description: "Lancer le test de démarrage QEMU après le build"
+        type: boolean
+        default: true
+      mirror:
+        description: "Miroir Debian (laisser vide pour deb.debian.org)"
+        type: string
+        default: ''
+      gpu_profile:
+        description: "Profil graphique : intel (Celeron N4100, par défaut) ou nvidia (portable Optimus)"
+        type: choice
+        options: [intel, nvidia]
+        default: intel
+  schedule:
+    - cron: '23 4 * * 1'
+
+concurrency:
+  group: build-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Construire l'ISO (Debian trixie, live-build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      HAMZA_MIRROR: ${{ inputs.mirror != '' && inputs.mirror || 'http://deb.debian.org/debian/' }}
+      HAMZA_BUILD_ID: ${{ github.run_number }}
+      HAMZA_GPU: ${{ inputs.gpu_profile != '' && inputs.gpu_profile || 'intel' }}
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Contrôles statiques (shellcheck, yamllint, XML)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck yamllint libxml2-utils
+          bash ./scripts/lint.sh
+
+      - name: Libérer de l'espace disque (le build exige environ 20 Go)
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Construire l'ISO dans un conteneur debian:trixie
+        run: |
+          mkdir -p out
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/src" \
+            -e HAMZA_MIRROR \
+            -e HAMZA_BUILD_ID \
+            -e HAMZA_GPU \
+            debian:trixie bash /src/scripts/ci-build.sh
+
+      - name: Rendre les fichiers lisibles par l'utilisateur du runner
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" out || true
+
+      - name: Résumé du build
+        if: always()
+        run: |
+          {
+            echo "### Résultat du build"
+            if compgen -G "out/*.iso" >/dev/null; then
+              echo
+              echo '```text'
+              ls -lh out/*.iso
+              cat out/SHA256SUMS
+              echo '```'
+            else
+              echo
+              echo "Aucune ISO produite. Dernières lignes du journal :"
+              echo
+              echo '```text'
+              tail -n 60 out/build-tail.log 2>/dev/null || echo "(pas de journal)"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier l'ISO (artefact)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamzaos-iso-${{ github.run_number }}
+          path: |
+            out/*.iso
+            out/SHA256SUMS
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publier les journaux de build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamzaos-build-logs-${{ github.run_number }}
+          path: |
+            out/build.log.xz
+            out/build-tail.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Installer QEMU pour le test de démarrage
+        if: success() && (github.event_name != 'workflow_dispatch' || inputs.run_smoke_test)
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso python3
+          if [ -e /dev/kvm ]; then sudo chmod a+rw /dev/kvm; fi
+
+      - name: Test de démarrage QEMU (noyau + session Xfce + auto-test)
+        if: success() && (github.event_name != 'workflow_dispatch' || inputs.run_smoke_test)
+        run: |
+          ISO="$(find out -maxdepth 1 -name 'hamzaos-*.iso' | head -n 1)"
+          bash ./scripts/test-qemu.sh "$ISO" kernel 1500
+
+      - name: Captures d'écran UEFI et BIOS
+        if: success() && (github.event_name != 'workflow_dispatch' || inputs.run_smoke_test)
+        continue-on-error: true
+        run: |
+          ISO="$(find out -maxdepth 1 -name 'hamzaos-*.iso' | head -n 1)"
+          bash ./scripts/test-qemu.sh "$ISO" uefi 420
+          bash ./scripts/test-qemu.sh "$ISO" bios 300
+
+      - name: Publier les captures et journaux série
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamzaos-qemu-${{ github.run_number }}
+          path: out/qemu/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  release:
+    name: Publier une release (tags v*)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Télécharger l'ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: hamzaos-iso-${{ github.run_number }}
+          path: dist
+
+      - name: Découper en morceaux de moins de 2 Gio (limite des releases GitHub)
+        run: |
+          cd dist
+          ISO="$(find . -maxdepth 1 -name 'hamzaos-*.iso' -printf '%f\n' | head -n 1)"
+          split -b 1900M -d --additional-suffix=.part "$ISO" "$ISO."
+          rm "$ISO"
+          cat > ASSEMBLER.txt <<TXT
+          Les releases GitHub limitent chaque fichier a 2 Gio : l'ISO est decoupee.
+          Linux / macOS :  cat ${ISO}.*.part > ${ISO}
+          Windows (cmd) :  copy /b ${ISO}.00.part+${ISO}.01.part ${ISO}
+          Puis verifier :  sha256sum -c SHA256SUMS   (PowerShell : Get-FileHash -Algorithm SHA256 ${ISO})
+          TXT
+          ls -lh
+
+      - name: Créer la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          gh release create "${{ github.ref_name }}" ./* \
+            --repo "${{ github.repository }}" \
+            --title "HamzaOS ${{ github.ref_name }}" \
+            --notes "ISO Live HamzaOS (Debian 13, Xfce, Intel UHD 600 / Celeron N4100). \
+            Assembler les morceaux (voir ASSEMBLER.txt), vérifier le SHA256, \
+            puis suivre docs/CHECKLIST_ANTI_BUGS.md avant de flasher."

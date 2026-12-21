@@ -1,0 +1,10 @@
+#!/bin/sh
+# HamzaOS - nettoyage live-build (convention : auto/clean).
+set -eu
+
+lb clean noauto "${@}"
+
+rm -f build.log
+rm -f config/binary config/bootstrap config/chroot config/common config/source
+rm -f config/package-lists/90-optional.list.chroot
+rm -f config/includes.chroot_after_packages/usr/share/hamzaos/VERSION

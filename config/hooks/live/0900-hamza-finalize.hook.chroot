@@ -1,0 +1,26 @@
+#!/bin/sh
+# HamzaOS - finalisation : droits, initramfs, allègement de l'image.
+set -eu
+echo "I: [hamza] finalisation"
+
+# Les scripts maison doivent être exécutables même si le dépôt a été copié sans bits d'exécution.
+chmod 0755 /usr/local/bin/* /usr/local/sbin/* 2>/dev/null || true
+
+# initramfs : intègre les options Wi-Fi et, si présents, blacklist nouveau / options nvidia.
+update-initramfs -u -k all
+
+# Les arbres de compilation DKMS sont inutiles dans l'image (les modules compilés restent).
+rm -rf /var/lib/dkms/*/*/build 2>/dev/null || true
+
+# Allègement : documentation, pages de manuel, locales inutiles (on garde en* et fr*).
+find /usr/share/doc -depth -type f ! -name copyright -delete 2>/dev/null || true
+find /usr/share/doc -depth -type d -empty -delete 2>/dev/null || true
+rm -rf /usr/share/man/* /usr/share/info/* /usr/share/lintian /usr/share/bug 2>/dev/null || true
+find /usr/share/locale -mindepth 1 -maxdepth 1 \
+    ! -name 'en*' ! -name 'fr*' ! -name 'locale.alias' -exec rm -rf {} + 2>/dev/null || true
+
+# Les listes APT et le cache sont déjà gérés par live-build ; on nettoie le reste.
+apt-get clean
+rm -rf /var/cache/apt/archives/*.deb /var/cache/debconf/*-old /var/lib/apt/lists/* /tmp/* 2>/dev/null || true
+
+echo "I: [hamza] finalisation terminée"

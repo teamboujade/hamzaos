@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=HamzaOS - Auto-test
+Comment=Wi-Fi, GPU hybride, énergie, protection Windows
+Exec=hamza-run-hold hamza-selftest
+Icon=utilities-system-monitor
+Terminal=true
+Categories=System;

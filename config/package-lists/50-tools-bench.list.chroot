@@ -1,0 +1,15 @@
+# HamzaOS - diagnostic et benchmark
+lm-sensors
+smartmontools
+nvme-cli
+hdparm
+lshw
+dmidecode
+htop
+btop
+stress-ng
+gparted
+git
+rsync
+tree
+lsof

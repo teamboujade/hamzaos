@@ -1,0 +1,7 @@
+#!/bin/bash
+# hamza-run-hold : exécute une commande dans le terminal puis attend Entrée (utilisé par les lanceurs du bureau).
+"$@"
+rc=$?
+echo
+read -r -p "Terminé (code ${rc}). Appuyez sur Entrée pour fermer... " _
+exit "$rc"

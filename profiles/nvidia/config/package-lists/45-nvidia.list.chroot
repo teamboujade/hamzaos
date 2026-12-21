@@ -1,0 +1,10 @@
+# HamzaOS - profil nvidia : pilote propriétaire Debian + module DKMS compilé pendant le build.
+linux-headers-amd64
+dkms
+nvidia-driver
+nvidia-kernel-dkms
+nvidia-smi
+nvidia-settings
+nvidia-vulkan-icd
+firmware-amd-graphics
+amd64-microcode

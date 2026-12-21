@@ -1,0 +1,81 @@
+#!/bin/bash
+# hamza-ro-guard : met en lecture seule (noyau) les disques internes (eMMC/SSD) pour protéger Windows ou ChromeOS.
+#   hamza-ro-guard <périphérique>   appelé par udev (règle 90-hamza-windows-guard.rules)
+#   hamza-ro-guard --ro | --rw      applique à tous les disques internes
+#   hamza-ro-guard --list           liste les périphériques protégés
+# Ne touche jamais : disques USB, support live, périphériques virtuels (loop, zram, dm).
+set -u
+
+LOG_DIR=/run/hamza
+LOG="$LOG_DIR/ro-guard.log"
+mkdir -p "$LOG_DIR"
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
+
+disk_of() {
+    local dev="$1" parent
+    parent="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1)"
+    if [ -n "$parent" ]; then echo "$parent"; else basename "$dev"; fi
+}
+
+live_disk() {
+    local src
+    src="$(findmnt -n -o SOURCE /run/live/medium 2>/dev/null)"
+    [ -n "$src" ] && [ -b "$src" ] && disk_of "$src"
+}
+
+is_protected() {
+    local dev="$1" path live disk
+    [ -b "$dev" ] || return 1
+    path="$(udevadm info -q path -n "$dev" 2>/dev/null)" || return 1
+    case "$path" in
+        */usb[0-9]*/*|*/virtual/*) return 1 ;;
+    esac
+    live="$(live_disk || true)"
+    disk="$(disk_of "$dev")"
+    if [ -n "$live" ] && [ "$disk" = "$live" ]; then
+        return 1
+    fi
+    return 0
+}
+
+set_ro() {
+    local dev="$1"
+    if blockdev --setro "$dev" 2>/dev/null; then
+        log "RO  $dev"
+    else
+        log "ERR impossible de passer $dev en lecture seule"
+    fi
+}
+
+all_devices() {
+    lsblk -pnro NAME,TYPE 2>/dev/null | awk '$2=="disk" || $2=="part" {print $1}'
+}
+
+case "${1:-}" in
+    "")
+        echo "Usage : hamza-ro-guard <périphérique> | --ro | --rw | --list" >&2
+        exit 2 ;;
+    --list)
+        for d in $(all_devices); do is_protected "$d" && echo "$d"; done
+        exit 0 ;;
+    --rw)
+        touch "$LOG_DIR/windows-rw"
+        for d in $(all_devices); do
+            if is_protected "$d"; then blockdev --setrw "$d" && echo "écriture autorisée : $d"; fi
+        done
+        log "RW  demandé par l'utilisateur"
+        exit 0 ;;
+    --ro)
+        rm -f "$LOG_DIR/windows-rw"
+        for d in $(all_devices); do
+            if is_protected "$d"; then set_ro "$d"; echo "lecture seule : $d"; fi
+        done
+        exit 0 ;;
+    *)
+        dev="$1"
+        grep -qw 'hamza.windows=rw' /proc/cmdline && exit 0
+        [ -e "$LOG_DIR/windows-rw" ] && exit 0
+        if is_protected "$dev"; then set_ro "$dev"; fi
+        exit 0 ;;
+esac

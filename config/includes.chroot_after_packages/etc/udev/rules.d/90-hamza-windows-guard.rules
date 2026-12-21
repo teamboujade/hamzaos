@@ -1,0 +1,5 @@
+# HamzaOS - garde-fou Windows : les disques INTERNES (non USB, hors support live) passent en
+# lecture seule au niveau du noyau (blockdev --setro). Aucune écriture accidentelle possible sur
+# le SSD de Windows. Désactivation : paramètre de démarrage « hamza.windows=rw »
+# ou commande « sudo hamza-windows-disk rw ».
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk|partition", KERNEL=="sd*|nvme*|mmcblk*|vd*|hd*", RUN+="/usr/local/sbin/hamza-ro-guard $env{DEVNAME}"

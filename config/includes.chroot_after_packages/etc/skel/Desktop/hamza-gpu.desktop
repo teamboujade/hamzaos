@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=HamzaOS - État du GPU
+Comment=iGPU + NVIDIA : pilotes et rendu OpenGL
+Exec=hamza-run-hold hamza-gpu status
+Icon=video-display
+Terminal=true
+Categories=System;

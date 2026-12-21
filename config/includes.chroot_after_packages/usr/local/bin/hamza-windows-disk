@@ -1,0 +1,27 @@
+#!/bin/bash
+# hamza-windows-disk : garde-fou lecture seule sur les disques internes (Windows).
+#   hamza-windows-disk status   état (lecture seule ou non) de chaque disque
+#   hamza-windows-disk rw       autorise l'ÉCRITURE sur les disques internes (déconseillé)
+#   hamza-windows-disk ro       remet la protection
+set -u
+
+case "${1:-status}" in
+    status)
+        lsblk -o NAME,SIZE,TYPE,RO,RM,TRAN,FSTYPE,LABEL,MODEL
+        echo
+        echo "RO=1 : protégé (lecture seule). Les disques USB et le support live ne sont pas touchés."
+        ;;
+    rw)
+        echo "ATTENTION : vous allez autoriser l'écriture sur les disques internes (Windows)."
+        read -r -p "Tapez OUI pour confirmer : " answer
+        [ "$answer" = "OUI" ] || { echo "Annulé."; exit 1; }
+        exec sudo /usr/local/sbin/hamza-ro-guard --rw
+        ;;
+    ro)
+        exec sudo /usr/local/sbin/hamza-ro-guard --ro
+        ;;
+    *)
+        echo "Usage : hamza-windows-disk status|rw|ro" >&2
+        exit 2
+        ;;
+esac

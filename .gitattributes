@@ -1,0 +1,7 @@
+# Fins de ligne LF partout : les scripts Linux et les fichiers de config
+# doivent rester en LF, même si le dépôt est cloné sous Windows.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.iso binary
+*.png binary
+*.zip binary
